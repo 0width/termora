@@ -80,7 +80,10 @@ O Termora é desenvolvido utilizando [**Kotlin/JVM**](https://kotlinlang.org/) e
 
 Recomendamos o uso do JDK [JetBrainsRuntime](https://github.com/JetBrains/JetBrainsRuntime) para o desenvolvimento.
 
+- Defina a variável de ambiente `JAVA_HOME` para o diretório do JDK JetBrainsRuntime (por exemplo, `export JAVA_HOME=/path/to/jbrsdk-25.0.3`), necessário para `jlink`/`jpackage`
 - Executar localmente: `./gradlew :run`
+- Empacotar (saída em `build/distributions/`): `./gradlew :jar :copy-dependencies :plugins:migration:build :jlink :jpackage :dist`
+  - O instalador exe do Windows também requer o [Inno Setup](https://jrsoftware.org/isinfo.php); o pacote zip não.
 
 ## 📄 Licença
 

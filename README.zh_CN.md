@@ -92,7 +92,10 @@ Termora 使用 [**Kotlin/JVM**](https://kotlinlang.org/) 开发，支持（正�
 
 建议使用 [JetBrainsRuntime](https://github.com/JetBrains/JetBrainsRuntime) JDK 运行环境。
 
+- 设置 `JAVA_HOME` 环境变量为 JetBrainsRuntime JDK 目录（例如 `export JAVA_HOME=/path/to/jbrsdk-25.0.3`），`jlink`/`jpackage` 依赖它
 - 本地运行：`./gradlew :run`
+- 打包（输出在 `build/distributions/`）：`./gradlew :jar :copy-dependencies :plugins:migration:build :jlink :jpackage :dist`
+  - Windows exe 安装包还需要安装 [Inno Setup](https://jrsoftware.org/isinfo.php)，zip 包不需要。
 
 
 ## 📄 授权协议

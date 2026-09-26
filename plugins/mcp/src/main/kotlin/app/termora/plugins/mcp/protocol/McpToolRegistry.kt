@@ -56,13 +56,15 @@ internal object McpToolRegistry {
     private val tools = listOf(
         Tool(
             "list_tabs",
-            "List all open terminal tabs in Termora. Returns id, title, host, protocol, username and whether the tab is active.",
+            "List all open terminal tabs in Termora with their id, title, protocol, host, port, username and active state, as a JSON array.\n" +
+                "Every other tool addresses a tab by the id returned here — call this first when you don't have a tabId yet.",
             schema { },
             { _ -> McpTools.listTabs() },
         ),
         Tool(
             "read_terminal",
-            "Read the screen content of a terminal tab. By default returns the last visible rows; set full=true to read the entire scrollback buffer. Use this only to inspect the screen (e.g. TUI / full-screen applications); to check the output or result of a command, prefer the send_command return value or the read_output tool.",
+            "Read what a terminal tab currently displays: the last `rows` visible rows by default, or the entire scrollback buffer with full=true.\n" +
+                "Use it to inspect full-screen / TUI applications (vim, htop, less) or the shell prompt; for the output of a command prefer exec_command or read_output, which return clean text without screen artifacts.",
             schema {
                 put("tabId", param("string", "Terminal tab id from list_tabs"))
                 put("full", param("boolean", "true to read the entire scrollback buffer, default false"))
@@ -76,23 +78,9 @@ internal object McpToolRegistry {
             },
         ),
         Tool(
-            "send_command",
-            "Activate a terminal tab, type a command and press Enter, then return the output produced by this command only (output from earlier commands is discarded). Waits until the output is quiet (no new output for a moment) or waitMs is reached; if the command is still running afterwards, use read_output to get further output. e.g. send_command(tabId, \"ls -l\"). Dangerous commands are blocked by the safety guard in Termora settings.",
-            schema {
-                put("tabId", param("string", "Terminal tab id from list_tabs"))
-                put("command", param("string", "The command to execute"))
-                put("waitMs", param("integer", "Max milliseconds to wait for output before returning, default 500"))
-            },
-            { args ->
-                val tabId = args.string("tabId") ?: throw IllegalArgumentException("Missing required parameter: tabId")
-                val command = args.string("command") ?: throw IllegalArgumentException("Missing required parameter: command")
-                val waitMs = args.long("waitMs") ?: 500L
-                McpTools.sendCommand(tabId, command, waitMs)
-            },
-        ),
-        Tool(
             "read_output",
-            "Read the new output produced since the last read in a terminal tab, without sending any input. Use this to check the progress or result of a running command instead of read_terminal. Returns once the output is quiet (no new output for quietMs) or waitMs is reached.",
+            "Read the new output a terminal tab has produced since the last read here or the last exec_command with mode=terminal, without sending any input.\n" +
+                "Use it to follow the progress of a long-running command instead of read_terminal. Returns once the output is quiet (no new output for quietMs) or waitMs elapses; returns \"(no new output)\" when nothing new arrived.",
             schema {
                 put("tabId", param("string", "Terminal tab id from list_tabs"))
                 put("waitMs", param("integer", "Max milliseconds to wait for output, default 5000"))
@@ -107,22 +95,33 @@ internal object McpToolRegistry {
         ),
         Tool(
             "exec_command",
-            "Execute a command directly on the remote host via the SSH exec channel (same connection as the terminal tab) and return the exit code with stdout/stderr. Runs in a fresh shell: it does NOT inherit the interactive session's state (current directory, exported env vars, venv), interactive parts of .bashrc/.zshrc are not loaded, and it cannot handle interactive prompts (sudo password, y/n) or TUI apps. SSH tabs only — for other tabs or stateful/interactive commands use send_command. Best for one-off commands like \"docker ps\", \"systemctl status xxx\", or running a script and capturing its result. Dangerous commands are blocked by the safety guard in Termora settings.",
+            "Run a command in a terminal tab and get its output — the only command-execution tool.\n" +
+                "mode=exec (default on SSH tabs): runs on the tab's SSH connection in a fresh shell, returns JSON {mode, exitCode, output, stderr}. " +
+                "cd / env vars / venv do NOT persist between calls, and interactive prompts (sudo password, y/n) or TUI apps are not supported. " +
+                "On timeout the exec channel is closed, which usually stops the remote command (detached processes may survive); the result contains timedOut=true.\n" +
+                "mode=terminal (default on non-SSH tabs): types the command into the tab's interactive shell, returns JSON {mode, output} once the output is quiet — no exit code. " +
+                "Session state (current directory, env vars, venv) persists across calls; interactive prompts and TUI work. " +
+                "On timeout the command keeps running: poll read_output for more output and send_keys \"\\u0003\" (Ctrl+C) to interrupt.\n" +
+                "Pass mode=terminal explicitly when the working directory or environment must persist, when a prompt is expected, or on non-SSH tabs. " +
+                "Dangerous commands are blocked by the safety guard in Termora settings.",
             schema {
                 put("tabId", param("string", "Terminal tab id from list_tabs"))
                 put("command", param("string", "The command to execute"))
-                put("timeoutMs", param("integer", "Max milliseconds to wait for the command to finish, default 60000"))
+                put("mode", param("string", "auto (default): exec on SSH tabs, terminal on other tabs; exec: stateless SSH exec channel; terminal: stateful interactive shell"))
+                put("timeoutMs", param("integer", "Max milliseconds to wait: exec mode 1000-600000 default 60000; terminal mode 0-30000, returns early once output is quiet"))
             },
             { args ->
                 val tabId = args.string("tabId") ?: throw IllegalArgumentException("Missing required parameter: tabId")
                 val command = args.string("command") ?: throw IllegalArgumentException("Missing required parameter: command")
+                val mode = args.string("mode") ?: "auto"
                 val timeoutMs = args.long("timeoutMs") ?: 60_000L
-                McpTools.execCommand(tabId, command, timeoutMs)
+                McpTools.execCommand(tabId, command, timeoutMs, mode)
             },
         ),
         Tool(
             "send_keys",
-            "Send raw keystrokes to a terminal tab without pressing Enter. Supports control characters like \\u0003 (Ctrl+C). Dangerous commands are blocked by the safety guard in Termora settings.",
+            "Send raw keystrokes to a terminal tab without appending Enter — e.g. answer a password / y-n prompt, control a running program (\"\\u0003\" = Ctrl+C, \"\\u0004\" = Ctrl+D) or drive a TUI app.\n" +
+                "To execute a command use exec_command instead. Dangerous content is checked by the safety guard in Termora settings.",
             schema {
                 put("tabId", param("string", "Terminal tab id from list_tabs"))
                 put("keys", param("string", "Raw keys to send, may contain control characters"))
@@ -135,7 +134,8 @@ internal object McpToolRegistry {
         ),
         Tool(
             "create_tab",
-            "Create a new terminal tab. protocol=local opens a local terminal; protocol=ssh connects to a remote host (password authentication).",
+            "Create a new terminal tab: protocol=local opens a local shell; protocol=ssh connects to a remote host with password authentication (if password is omitted the terminal prompts for it).\n" +
+                "For hosts already saved in Termora prefer open_host — it reuses the full saved configuration (keys, proxies, jump hosts). Returns JSON with the new tab's id.",
             schema {
                 put("protocol", param("string", "Connection protocol: local or ssh"))
                 put("host", param("string", "Remote host address, required for ssh"))
@@ -156,13 +156,15 @@ internal object McpToolRegistry {
         ),
         Tool(
             "list_hosts",
-            "List all saved hosts in Termora (excluding folders). Returns id, name, protocol, host, port, username.",
+            "List the hosts saved in Termora (folders excluded) with id, name, protocol, host, port and username, as a JSON array.\n" +
+                "Use it to find a host to open with open_host.",
             schema { },
             { _ -> McpTools.listHosts() },
         ),
         Tool(
             "open_host",
-            "Open a saved host by its name or id. Uses the host's full saved configuration (authentication, proxy, jump hosts, etc.).",
+            "Open a saved Termora host by id, exact name or fuzzy name match, reusing its full saved configuration (authentication, proxy, jump hosts, etc.).\n" +
+                "Prefer this over create_tab when the host is already saved. Returns JSON with the new tab's id.",
             schema {
                 put("nameOrId", param("string", "Host name (exact or fuzzy match) or host id from list_hosts"))
             },
@@ -174,7 +176,8 @@ internal object McpToolRegistry {
         ),
         Tool(
             "close_tab",
-            "Close a terminal tab.",
+            "Close a terminal tab and invalidate its id.\n" +
+                "Use it to clean up tabs you created with create_tab / open_host once you are done. Returns \"OK\".",
             schema {
                 put("tabId", param("string", "Terminal tab id from list_tabs"))
             },
@@ -185,7 +188,8 @@ internal object McpToolRegistry {
         ),
         Tool(
             "activate_tab",
-            "Bring a terminal tab to the front.",
+            "Bring a terminal tab to the front so the user sees it.\n" +
+                "Purely visual — exec_command, read_output and the other tools work on background tabs too. Returns \"OK\".",
             schema {
                 put("tabId", param("string", "Terminal tab id from list_tabs"))
             },

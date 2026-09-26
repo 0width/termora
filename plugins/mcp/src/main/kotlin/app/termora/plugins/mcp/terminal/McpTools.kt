@@ -148,28 +148,24 @@ internal object McpTools {
         }
     }
 
-    fun sendCommand(tabId: String, command: String, waitMs: Long): String {
+    /**
+     * 执行命令的唯一入口。mode=exec 走 SSH exec channel（全新 shell，返回退出码）；
+     * mode=terminal 在交互终端里输入并回车（保留会话状态，支持交互提示）；
+     * mode=auto：SSH 标签页用 exec，其他标签页用 terminal
+     */
+    fun execCommand(tabId: String, command: String, timeoutMs: Long, mode: String): String {
         // 安全护栏：命中危险命令规则则拒绝执行
         McpGuard.check(command)
 
-        val context = resolve(tabId)
-        val ptyConnector = context.ptyConnector
-            ?: throw IllegalArgumentException("Terminal tab does not support input: $tabId")
+        val useExecChannel = when (mode.lowercase()) {
+            "exec" -> true
+            "terminal" -> false
+            "auto" -> McpTabRegistry.get(tabId)?.getData(SSHTerminalTab.SSHSession) != null
+            else -> throw IllegalArgumentException("Invalid mode: $mode (expected: auto, exec, terminal)")
+        }
 
-        // 激活 tab（EDT）
-        edt { activate(context.tab) }
-
-        // 丢弃此前累积的输出（上一条命令的残留），只返回本命令执行后的增量
-        McpTabRegistry.getBuffer(tabId)?.clear()
-
-        // 写入命令 + 回车
-        val charset = ptyConnector.getCharset()
-        ptyConnector.write(command.toByteArray(charset))
-        ptyConnector.write(context.enterBytes)
-
-        // 等到输出安静（连续无新输出）或达到 waitMs 上限
-        val output = awaitOutput(tabId, QUIET_MS, waitMs.coerceIn(0, MAX_WAIT_MS))
-        return if (output.isEmpty()) "(no new output)" else output
+        return if (useExecChannel) execViaChannel(tabId, command, timeoutMs)
+        else execInTerminal(tabId, command, timeoutMs)
     }
 
     /**
@@ -181,18 +177,16 @@ internal object McpTools {
     }
 
     /**
-     * 通过 SSH exec channel 直接执行命令，返回退出码与 stdout/stderr。
-     * 全新 shell 上下文：不继承交互会话的目录/环境变量，无法处理交互提示和 TUI
+     * 通过 SSH exec channel 直接执行命令（复用标签页的 SSH 连接），返回退出码与 stdout/stderr。
+     * 全新 shell 上下文：不继承交互会话的目录/环境变量，无法处理交互提示和 TUI。
+     * 超时后无条件关闭 channel，远端命令通常会被服务端终止（脱离进程组的进程除外）
      */
-    fun execCommand(tabId: String, command: String, timeoutMs: Long): String {
-        // 安全护栏：命中危险命令规则则拒绝执行
-        McpGuard.check(command)
-
+    private fun execViaChannel(tabId: String, command: String, timeoutMs: Long): String {
         val tab = McpTabRegistry.get(tabId)
             ?: throw IllegalArgumentException("Terminal tab not found: $tabId")
         val session = tab.getData(SSHTerminalTab.SSHSession)
             ?: throw IllegalArgumentException(
-                "exec_command is only supported on SSH tabs; use send_command for this tab"
+                "mode=exec requires an SSH tab; use mode=terminal to run the command in this tab instead"
             )
 
         val charset = (tab as? PtyHostTerminalTab)?.getPtyConnector()?.getCharset() ?: Charsets.UTF_8
@@ -214,10 +208,40 @@ internal object McpTools {
         }
 
         return buildJsonObject {
+            put("mode", "exec")
             put("exitCode", channel.exitStatus ?: -1)
             put("output", stdout.toString(charset))
             put("stderr", stderr.toString(charset))
             if (timedOut) put("timedOut", true)
+        }.toString()
+    }
+
+    /**
+     * 在交互终端里输入命令并回车，等到输出安静（连续无新输出）或超时后返回增量输出。
+     * 保留 shell 会话状态（目录/环境变量），支持交互提示和 TUI；超时不会中断命令，
+     * 可用 read_output 继续轮询、send_keys 发送 \u0003 中断
+     */
+    private fun execInTerminal(tabId: String, command: String, waitMs: Long): String {
+        val context = resolve(tabId)
+        val ptyConnector = context.ptyConnector
+            ?: throw IllegalArgumentException("Terminal tab does not support input: $tabId")
+
+        // 激活 tab（EDT）
+        edt { activate(context.tab) }
+
+        // 丢弃此前累积的输出（上一条命令的残留），只返回本命令执行后的增量
+        McpTabRegistry.getBuffer(tabId)?.clear()
+
+        // 写入命令 + 回车
+        val charset = ptyConnector.getCharset()
+        ptyConnector.write(command.toByteArray(charset))
+        ptyConnector.write(context.enterBytes)
+
+        // 等到输出安静（连续无新输出）或达到上限
+        val output = awaitOutput(tabId, QUIET_MS, waitMs.coerceIn(0, MAX_WAIT_MS))
+        return buildJsonObject {
+            put("mode", "terminal")
+            put("output", if (output.isEmpty()) "(no new output)" else output)
         }.toString()
     }
 
