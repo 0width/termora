@@ -1,0 +1,258 @@
+# =============================================================================
+# 模块拓扑声明（checker 中立）
+#
+# 生态检查器配置是本文件的镜像：当前为 ArchUnit，
+# 见 src/test/kotlin/app/termora/ArchitectureTest.kt（规则与基线）。
+# 拓扑变更时，两者必须在同一次提交内一起更新，并在变更说明中注明。
+#
+# 本文件是 human/AI 可读的拓扑事实源，kit 不提供解析器
+# （见 governance-kit/checkers/README.md）。
+# =============================================================================
+version: 1
+
+# ---- 现状说明（非模块，登记在此避免误判） ---------------------------------
+# 1) 根包 app.termora 是事实上的 shared kernel：Application / Host / I18n /
+#    Icons / DialogWrapper / actions 常量等被所有包引用，同时包含主窗口等
+#    展示层代码。它不是受管模块；"引擎不得依赖 UI"这条方向由 ArchitectureTest
+#    的规则 1 单独约束。
+# 2) 所有模块均为存量模块，统一 managed: false。按 kit 建议，等某条边界
+#    在评审里真实咬过人后，再逐个升级为 managed。
+# 3) 模块内部没有 domain/app/adapters 式分层，故不填 layers/layerOrder。
+# 4) requires 只登记经 import 分析验证过的主要依赖，不是穷举；同层小包
+#    （actions 常量等）未单列。
+
+modules:
+  # ---- 主程序特性包（src/main） -------------------------------------------
+  - id: terminal-engine
+    roots: [src/main/kotlin/app/termora/terminal, 不含 panel/ 子包]
+    managed: false
+    requires: []                     # 仅引用根包公共类（ApplicationScope 等 3 处）
+    publicEntrypoints: [app.termora.terminal.Terminal 及 terminal 包公共接口]
+    owner: maintainers
+
+  - id: terminal-ui
+    roots: [src/main/kotlin/app/termora/terminal/panel]
+    managed: false
+    requires: [terminal-engine, database, transfer, snippet, keymap, plugin-system]
+    publicEntrypoints: [app.termora.terminal.panel.TerminalPanel 及公共组件]
+    owner: maintainers
+
+  - id: database
+    roots: [src/main/kotlin/app/termora/database]
+    managed: false
+    # 注意：DatabaseManager 反向 import 了一批管理器（keymgr/macro/snippet/
+    # highlight/keymap/account/plugin），与这些包互为依赖 —— 属于存量循环，
+    # 已冻结在基线中，见 ArchitectureTest 规则 2。
+    requires: [account, highlight, keymap, keymgr, macro, plugin-system, snippet, terminal-engine]
+    publicEntrypoints: [app.termora.database.DatabaseManager]
+    owner: maintainers
+
+  - id: plugin-system
+    roots: [src/main/kotlin/app/termora/plugin]   # 含 internal/ 下的内置插件
+    managed: false
+    requires: [account, addons, database, highlight, keymap, keymgr, keyboardinteractive, protocol, snippet, terminal-engine, transfer, tree, x11]
+    publicEntrypoints: [app.termora.plugin.Plugin, app.termora.plugin.Extension, app.termora.plugin.ExtensionManager, app.termora.plugin.PluginManager]
+    owner: maintainers
+
+  - id: transfer
+    roots: [src/main/kotlin/app/termora/transfer]
+    managed: false
+    requires: [account, database, plugin-system, protocol, host-tree]   # →tree 仅 TransportSelectionPanel 1 处
+    publicEntrypoints: [app.termora.transfer 公共接口与面板]
+    owner: maintainers
+
+  - id: host-tree
+    roots: [src/main/kotlin/app/termora/tree]
+    managed: false
+    requires: [account, database, plugin-system, protocol, tag, transfer]   # →transfer 仅 NewHostTree 1 处
+    publicEntrypoints: [app.termora.tree.NewHostTree]
+    owner: maintainers
+
+  - id: snippet
+    roots: [src/main/kotlin/app/termora/snippet]
+    managed: false
+    requires: [account, database, terminal-engine, host-tree]
+    publicEntrypoints: [app.termora.snippet.SnippetManager]
+    owner: maintainers
+
+  - id: macro
+    roots: [src/main/kotlin/app/termora/macro]
+    managed: false
+    requires: [account, database, findeverywhere, terminal-engine]
+    publicEntrypoints: [app.termora.macro.MacroManager]
+    owner: maintainers
+
+  - id: highlight
+    roots: [src/main/kotlin/app/termora/highlight]
+    managed: false
+    requires: [account, database, plugin-system, terminal-engine]
+    publicEntrypoints: [app.termora.highlight.KeywordHighlightManager]
+    owner: maintainers
+
+  - id: keymgr
+    roots: [src/main/kotlin/app/termora/keymgr]
+    managed: false
+    requires: [account, database, keyboardinteractive, plugin-system, terminal-engine, host-tree]
+    publicEntrypoints: [app.termora.keymgr.KeyManager]
+    owner: maintainers
+
+  - id: keymap
+    roots: [src/main/kotlin/app/termora/keymap]
+    managed: false
+    requires: [account, database, findeverywhere]
+    publicEntrypoints: [app.termora.keymap.KeymapManager]
+    owner: maintainers
+
+  - id: tlog
+    roots: [src/main/kotlin/app/termora/tlog]
+    managed: false
+    requires: [database, terminal-engine]
+    publicEntrypoints: [app.termora.tlog 公共接口]
+    owner: maintainers
+
+  - id: findeverywhere
+    roots: [src/main/kotlin/app/termora/findeverywhere]
+    managed: false
+    requires: [macro, plugin-system, snippet]
+    publicEntrypoints: [app.termora.findeverywhere 公共接口]
+    owner: maintainers
+
+  - id: account
+    roots: [src/main/kotlin/app/termora/account]
+    managed: false
+    requires: [database, plugin-system]
+    publicEntrypoints: [app.termora.account.AccountManager, app.termora.account.AccountOwner]
+    owner: maintainers
+
+  - id: x11
+    roots: [src/main/kotlin/app/termora/x11]
+    managed: false
+    requires: []
+    publicEntrypoints: [app.termora.x11 公共接口]
+    owner: maintainers
+
+  - id: addons-zmodem
+    roots: [src/main/kotlin/app/termora/addons, src/main/java/zmodem]
+    managed: false
+    requires: [terminal-engine]
+    publicEntrypoints: [app.termora.addons 公共接口]
+    owner: maintainers
+
+  # ---- 插件子模块（plugins/，独立 Gradle 项目，运行时由 PluginManager 加载） --
+  # 依赖方向由构建保证：根项目不依赖任何插件子项目。
+  # 边界现状：多个插件 import 了内置插件的类（app.termora.plugin.internal.*，
+  # 如 Basic*Option/AltKeyModifier 共享选项面板；mcp 深探 plugin.internal.ssh.SSHTerminalTab）。
+  # 主源侧的"外界深探内置插件内部"已由 ArchitectureTest 规则 3 强制（存量冻结）；
+  # 插件子模块侧（如 mcp→internal.ssh）不在 ArchUnit 类路径上，暂靠评审把关。
+  # 登记时统一写 requires: [plugin-system]，
+  # 根包公共 API 与 transfer 等公共接口的引用未逐项展开。
+  - id: plugin-s3
+    roots: [plugins/s3]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [插件经 Plugin SPI 自注册，无对外入口]
+    owner: maintainers
+  - id: plugin-oss
+    roots: [plugins/oss]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-cos
+    roots: [plugins/cos]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-obs
+    roots: [plugins/obs]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-ftp
+    roots: [plugins/ftp]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-bg
+    roots: [plugins/bg]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-sync
+    roots: [plugins/sync]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-migration
+    roots: [plugins/migration]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-editor
+    roots: [plugins/editor]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-geo
+    roots: [plugins/geo]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-webdav
+    roots: [plugins/webdav]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-smb
+    roots: [plugins/smb]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-serial
+    roots: [plugins/serial]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-vnc
+    roots: [plugins/vnc]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+  - id: plugin-mcp
+    roots: [plugins/mcp]
+    managed: false
+    requires: [plugin-system]
+    publicEntrypoints: [同上]
+    owner: maintainers
+
+global:
+  forbidCycles: true               # 经枢纽方向强制：ArchitectureTest 规则 2 = database 不得反向
+                                   # 依赖任何特性包（所有特性包都依赖 database，故此举切断全部
+                                   # 经 database 的包级循环；beFreeOfCycles 的多行违规消息与
+                                   # 冻结基线不兼容，属已知不稳定模式）。未覆盖的已知循环：
+                                   # plugin-system 与 transfer/tree/terminal-ui 互引、transfer↔tree。
+  forbidDeepImports: true          # 部分机械化：ArchitectureTest 规则 3 强制"外界不得深探
+                                   # 内置插件内部"；其余入口约束由评审执行
+  managedOnly: true                # 以下预算只对 managed 模块生效；当前全部未 managed，等于未启用
+  maxFileLines: 400                # 未启用：存量巨型文件（TransportPanel ~56KB、
+  maxContractLines: 300            #   ControlSequenceIntroducerProcessor ~38KB）远超预算，
+  maxPublicMethods: 12             #   痛了再上
+
+# ---- 基线 -------------------------------------------------------------------
+# 存量违规冻结在 archunit-violations/（ArchUnit FreezingArchRule 违规库，已提交）。
+# 基线里的违规不再让构建失败；新增违规一律失败。
+# 刷新基线是人工评审动作：修改源码后行号/内容漂移导致基线失配时，
+# 在独立提交中开启 freeze.refreeze 重新生成，并在提交说明中说明理由；
+# CI 永不自动刷新。

@@ -1,199 +1,75 @@
-# Termora 项目结构分析
+# AGENTS.md — Termora
 
-## 概览
+## 核心原则
 
-**Termora** 是一个用 **Kotlin/JVM** 开发的跨平台终端模拟器与 SSH 客户端，支持 Windows、macOS、Linux。当前版本 `2.0.0-beta.16`，构建工具为 **Gradle**，UI 框架为 **Swing (FlatLaf)**。
+- 在新增或修改行为之前，先写/更新 `specs/<feature>/spec.md`（目录不存在则创建）：先写清产品规则、所有者、接口和验收用例，再写实现代码。
+- 已检出的源码、构建文件和 `architecture-policy.yaml` 是唯一事实。指令只保留当前真实存在的功能、命令和文件；删除功能时，在同一次变更中清理对它的引用。
+- 排查问题时先找原因再改代码（除非明确要求直接修复）。把已确认的原因和待验证的猜想分开陈述。
+- 保留与任务无关的本地改动；不要擅自恢复被删除的模块或依赖。
 
-***
+## 命令与布局
 
-## 顶层目录
+开工前先跑 `git status` 确认工作区状态。工具链版本以 `build.gradle.kts`（`jvmToolchain` = 25，Kotlin 2.3.10）和 `gradle/wrapper/gradle-wrapper.properties`（Gradle 9.3.1）为准；应用版本号在 `VERSION`。
 
-| 目录/文件                 | 说明                                           |
-| --------------------- | -------------------------------------------- |
-| `src/`                | 主源码 + 测试                                     |
-| `plugins/`            | 13 个独立 Gradle 子模块插件                          |
-| `docs/`               | 截图文档                                         |
-| `gradle/`             | Gradle wrapper 配置                            |
-| `build.gradle.kts`    | 构建脚本 (\~900行)，含打包(jpackage)、签名、公证等           |
-| `settings.gradle.kts` | 定义 rootProject + 所有 `include("plugins:xxx")` |
-| `VERSION`             | 版本号                                          |
-| `THIRDPARTY`          | 第三方开源许可声明                                    |
+| 用途 | 命令 |
+| --- | --- |
+| 构建（编译主模块） | `./gradlew classes` |
+| 运行（开发） | `./gradlew :run` |
+| 测试（指定类） | `./gradlew :test --tests "app.termora.<TestName>"` |
+| 架构检查 | `./gradlew :test --tests "app.termora.ArchitectureTest"` |
+| 架构基线更新 | 人工评审后编辑 `archunit-violations/` 并重跑架构检查；禁止自动刷新 |
+| 第三方许可审计 | `./gradlew :check-license`（CI 必跑；新依赖进入 runtimeClasspath 前须登记 `THIRDPARTY`） |
 
-***
+- 仓库没有 lint / 静态分析任务（无 detekt/ktlint/checkstyle），编译告警是唯一的静态反馈。
+- CI（`.github/workflows/*.yml`）只做编译、许可审计和打包（`classes -x test`），**不执行测试**；测试只在本地跑。
+- 部分测试依赖外部环境（如 `SSHDTest` 用 testcontainers，需要 Docker），跑不动时如实报告，不要假装通过。
 
-## 核心源码结构 (`src/main/kotlin/app/termora/`)
+模块清单（id · 源码根 · 说明）：
 
-项目共约 **395 个 .kt 文件**，按功能分包：
+- `main` · `src/main/kotlin/app/termora`（另有少量 Java：`src/main/java/app/termora`、`src/main/java/zmodem`）· 应用主体，入口 `app.termora.MainKt`
+- 15 个插件子模块 `plugins:<name>`（s3、oss、cos、obs、ftp、bg、sync、migration、editor、geo、webdav、smb、serial、vnc、mcp）· `plugins/<name>/src/main/kotlin/app/termora/plugins/<name>` · 独立 Gradle 子项目，编译为独立 JAR，由 `PluginManager` 运行时加载（根项目不依赖它们，依赖方向由构建保证）
 
-### 1. 根包 — 应用生命周期与基础设施
+仓库布局（一行一区）：
 
-| 文件                                                        | 职责                                                  |
-| --------------------------------------------------------- | --------------------------------------------------- |
-| `Main.kt` → `ApplicationInitializr` → `ApplicationRunner` | 启动入口链                                               |
-| `Application.kt`                                          | 单例，管理版本、数据目录、HTTP 客户端、Shell 检测等全局状态                 |
-| `ApplicationRunner.kt`                                    | 启动流程：打印系统信息 → 打开数据库 → 加载设置 → 初始化 LAF → 加载插件 → 启动主窗口 |
-| `TermoraFrame.kt` / `TermoraFrameManager.kt`              | 主窗口与多窗口管理                                           |
-| `TerminalTabbed.kt` / `MyTabbedPane.kt`                   | 终端多标签页容器                                            |
-| `Laf.kt`                                                  | LookAndFeel 主题管理 (\~1000行)                          |
-| `I18n.kt`                                                 | 国际化加载，资源在 `resources/i18n/messages_*.properties`    |
-| `Crypto.kt`                                               | 加密工具                                                |
-| `SettingsOptionsPane.kt`                                  | 设置面板 (\~1000行)                                      |
+- `app.termora`（根包）——应用生命周期（`Main` → `ApplicationInitializr` → `ApplicationRunner`）、主窗口（`TermoraFrame`）、标签容器（`TerminalTabbed`）、主题（`Laf`）、i18n（`I18n`，资源在 `src/main/resources/i18n/messages_*.properties`）等公共类
+- `app.termora.terminal` —— XTerm 终端引擎：控制序列处理器（`ControlSequenceIntroducerProcessor`）、行缓冲、Document/Model/ColorPalette，不含 UI
+- `app.termora.terminal.panel`（含 `panel/vw`）—— 终端 UI：面板、渲染、鼠标键盘交互、浮动工具栏
+- `app.termora.plugin` —— 插件系统（`Plugin`/`Extension`/`ExtensionManager`/`PluginManager`）；`plugin/internal/` 是内置插件：ssh、telnet、rdp、wsl、local、sftppty、updater、badge、extension、plugin 管理 UI
+- `app.termora.database` —— SQLite(Exposed) 持久层，唯一入口 `DatabaseManager`（配置、主机等均存于此，含加密字段）
+- `app.termora.transfer` —— 文件传输（SFTP/本地/S3 系）；`app.termora.tree` —— 主机树
+- 其余特性包：`snippet`（片段）、`macro`（宏）、`highlight`（关键词高亮）、`keymgr`（密钥）、`keymap`（键位）、`tlog`（终端日志）、`findeverywhere`（全局搜索）、`x11`（X11 转发）、`account`（账号）、`protocol`、`tag`、`keyboardinteractive`
+- `app.termora.addons` + `src/main/java/zmodem` —— ZModem 等附加功能
+- `src/test/kotlin/app/termora` —— 单元测试与 `ArchitectureTest`
 
-### 2. `terminal/` — XTerm 终端模拟核心 (最核心模块)
+## 实现与验证
 
-这是项目的**核心引擎**，实现了 XTerm 控制序列协议：
+- 改代码前先看 `architecture-policy.yaml` 和本文的边界规则：先定边界与设计决策，再写代码，最后跑一次边界检查。
+- 避免重复状态和多条写入路径：指明唯一所有者、接口、依赖方向、事件顺序和幂等边界；不要用超时掩盖同步问题。
+- 行为变化要补/改测试；交互变化要有端到端场景。实际运行可用的验证命令并如实报告结果——哪些没跑、哪些受环境限制，绝不把既有失败说成通过。
+- 缺陷修复附一行注释说明原因与修法（用团队工作语言）。暴露设计缺陷，而不是堆 fallback 分支。
+- 跨模块引用只走公共入口（见模块清单与 policy 的 publicEntrypoints），不要深探别的包/插件的内部实现。
 
-| 文件/概念                                   | 职责                                                                    |
-| --------------------------------------- | --------------------------------------------------------------------- |
-| `Terminal` (接口)                         | 终端抽象，组合 Document/FindModel/TerminalModel/SelectionModel/CursorModel 等 |
-| `TerminalModel` / `TerminalModelImpl`   | 终端状态（行列、颜色板、DataKey 键值存储）                                             |
-| `ControlSequenceIntroducerProcessor.kt` | **CSI 序列处理器** (\~38KB，最大的单文件)，处理 ANSI 转义序列                            |
-| `EscapeSequenceProcessor.kt`            | ESC 序列处理                                                              |
-| `OperatingSystemCommandProcessor.kt`    | OSC 序列（标题、通知等）                                                        |
-| `TerminalLineBuffer.kt`                 | 终端行缓冲区 (\~25KB)                                                       |
-| `Document` / `DocumentImpl`             | 终端文本内容模型                                                              |
-| `SelectionModel`                        | 文本选择                                                                  |
-| `CursorModel`                           | 光标状态                                                                  |
-| `ScrollingModel`                        | 滚动与回滚缓冲区                                                              |
-| `ColorPalette`                          | 终端颜色方案                                                                |
-| `KeyEncoder`                            | 键盘输入编码                                                                |
-| `VisualTerminal.kt`                     | 终端渲染层                                                                 |
-| `KTerm.kt`                              | 终端键盘交互                                                                |
-| `PtyConnector`                          | PTY 连接抽象（本地 PTY / SSH / Telnet 等）                                     |
-| `panel/`                                | 终端面板 UI 组件                                                            |
-| `panel/vw/`                             | 终端视图扩展（含 FloatingToolbar 等）                                           |
+## 模块与分层边界
 
-**设计模式**：基于接口的组合模式（Terminal 不直接实现，而是组合多个 Model），和 DataKey 事件总线。
+- 分层方向以 `architecture-policy.yaml` 为准，不要假设一份全局清单。当前强制的两条（`ArchitectureTest`，存量违规冻结在 `archunit-violations/`）：
+  - 终端引擎（`app.termora.terminal` 除 `panel` 外）不得依赖展示层（`app.termora.terminal.panel..`、`javax.swing..`）；UI 经引擎公共接口使用引擎。
+  - 持久层（`app.termora.database..`）不得反向依赖任何特性包——全部特性包都依赖 `DatabaseManager`，这是本仓库包级循环的枢纽方向（`beFreeOfCycles` 的多行违规消息与冻结基线不兼容，见 `ArchitectureTest` 注释）。
+  - 内置插件的内部实现（`app.termora.plugin.internal.<name>..`：ssh/sftppty/telnet/wsl/rdp/local）不得被外界深探，接入走 `Plugin`/`Extension` 扩展点；跨内置插件的组合不受限，`internal` 根包下的共享选项面板（`Basic*Option`、`AltKeyModifier`）保持可用。注意：此规则覆盖主源码，`plugins/*` 独立子模块不在检查类路径上。
+- 展示层/插件不得绕过 `DatabaseManager` 直接摸 Exposed ORM。
+- 插件经 `Plugin`/`Extension` 扩展点接入；在 `plugins/` 下新增模块前，先在 `architecture-policy.yaml` 登记 roots 与依赖。
 
-### 3. `plugin/` — 插件系统
+## 产品不变量
 
-| 文件                    | 职责                                           |
-| --------------------- | -------------------------------------------- |
-| `Plugin` (接口)         | 插件抽象，提供 `getExtensions<T>()`                 |
-| `Extension` (接口)      | 扩展点，支持 `ordered()` 排序和 `DispatchThread` 线程约束 |
-| `PluginManager.kt`    | 插件生命周期：加载内部插件 → 系统插件 → 用户外部插件                |
-| `PluginDescriptor.kt` | 插件元数据                                        |
-| `ExtensionManager.kt` | 扩展注册与查找                                      |
-| `internal/`           | **内置插件**：                                    |
-| <br />                | `ssh/` — SSH 连接                              |
-| <br />                | `telnet/` — Telnet 连接                        |
-| <br />                | `rdp/` — RDP 远程桌面                            |
-| <br />                | `wsl/` — WSL 集成                              |
-| <br />                | `sftppty/` — SFTP + PTY                      |
-| <br />                | `local/` — 本地终端                              |
-| <br />                | `updater/` — 自动更新                            |
-| <br />                | `badge/` — 徽章标记                              |
-| <br />                | `extension/` — 动态扩展                          |
-| <br />                | `plugin/` — 插件管理 UI                          |
+- 持久化的唯一权威所有者是 `DatabaseManager`（SQLite `termora.db`）：主机、密钥、片段、设置都落在这里；界面缓存、标签页运行态不是事实源。
 
-### 4. `transfer/` — 文件传输 (SFTP/S3)
+## 日志与密钥
 
-| 文件                                  | 职责                     |
-| ----------------------------------- | ---------------------- |
-| `TransportPanel.kt`                 | 传输面板主界面 (\~56KB，最大单文件) |
-| `DefaultInternalTransferManager.kt` | 传输任务管理                 |
-| `TransferTableModel.kt`             | 传输任务表格                 |
-| `TransportTabbed.kt`                | 传输标签页容器                |
-| `internal/local/`                   | 本地文件系统                 |
-| `internal/sftp/`                    | SFTP 远程文件系统            |
-| `s3/`                               | S3 对象存储                |
-| 支持功能：文件浏览、编辑、权限修改、拖拽传输、最多6并发        | <br />                 |
+- debug 用于高频诊断（协议载荷、流式分块）；info 用于生命周期与一次性初始化；warn 用于可恢复错误；error 用于不可恢复错误（slf4j + tinylog）。
+- 凭据、真实用户数据、内部服务地址不得写入日志、示例或提交；SSH 凭据走 `keymgr`/`Crypto` 加密落库，不要自建加密路径。
 
-### 5. `tree/` — 主机树
+## 约定
 
-| 文件                    | 职责             |
-| --------------------- | -------------- |
-| `NewHostTree.kt`      | 主机树组件 (\~50KB) |
-| `NewHostTreeModel.kt` | 主机树数据模型        |
-| `HostTreeNode.kt`     | 树节点            |
-
-### 6. 其他模块
-
-| 包                      | 职责                                 |
-| ---------------------- | ---------------------------------- |
-| `database/`            | SQLite (Exposed ORM) 数据持久层，含加密字段支持 |
-| `host/` (根包 `Host.kt`) | 主机连接配置（SSH、代理、认证方式等）               |
-| `actions/`             | 全局 Action 常量定义                     |
-| `keymgr/`              | SSH 密钥管理器                          |
-| `keymap/`              | 快捷键映射                              |
-| `macro/`               | 命令宏                                |
-| `snippet/`             | 代码片段                               |
-| `highlight/`           | 关键词高亮                              |
-| `tlog/`                | 终端日志记录                             |
-| `findeverywhere/`      | 全局搜索                               |
-| `x11/`                 | X11 转发                             |
-| `account/`             | 账号管理                               |
-| `addons/`              | 附加功能（含 ZModem 协议支持）                |
-
-***
-
-## 插件子模块 (`plugins/`)
-
-13 个独立 Gradle 子项目，编译为独立 JAR 加载：
-
-| 插件          | 功能                 |
-| ----------- | ------------------ |
-| `s3`        | AWS S3 对象存储        |
-| `oss`       | 阿里云 OSS            |
-| `cos`       | 腾讯云 COS            |
-| `obs`       | 华为云 OBS            |
-| `ftp`       | FTP 协议             |
-| `webdav`    | WebDAV 协议          |
-| `smb`       | SMB 文件共享           |
-| `sync`      | 配置同步 (Gist/WebDAV) |
-| `editor`    | SFTP 内建文件编辑器       |
-| `geo`       | 主机地理信息             |
-| `migration` | 从其他软件导入配置          |
-| `bg`        | 背景图?               |
-| `serial`    | 串口通信               |
-| `vnc`       | VNC 远程桌面           |
-
-***
-
-## 关键依赖
-
-| 库                         | 用途                   |
-| ------------------------- | -------------------- |
-| FlatLaf                   | Swing 现代 LookAndFeel |
-| pty4j                     | 伪终端 (PTY)            |
-| Apache SSHD / sshj / JSch | SSH 客户端/服务端          |
-| Exposed + SQLite          | ORM 数据库              |
-| OkHttp                    | HTTP 客户端             |
-| kotlinx-serialization     | JSON 序列化             |
-| kotlinx-coroutines        | 协程                   |
-| JGit                      | Git 操作               |
-| OSHI                      | 系统信息                 |
-| JNA                       | 本地系统调用               |
-
-***
-
-## 启动流程
-
-```
-Main.kt main()
-  → ApplicationInitializr.run()
-    → ApplicationRunner.run()
-      1. 虚拟线程加载插件 PluginManager
-      2. 打印系统信息
-      3. 打开 SQLite 数据库
-      4. 加载设置
-      5. 启动分析统计
-      6. 设置 FlatLaf 主题
-      7. 清理临时目录
-      8. 等待插件加载完成
-      9. 触发 ApplicationRunnerExtension.ready()
-      10. EDT 线程启动 TermoraFrame 主窗口
-```
-
-***
-
-## 开发建议
-
-- **运行**：`./gradlew :run`
-- **JDK**：jdk25, java\_home: C:/Users/xios/.jdks/jbrsdk-25.0.3-windows-x64-b496.62
-- **MCP 插件编译**：`.\gradlew.bat :plugins:mcp:build`（产物在 `build/plugins/mcp/`）
-- **调试**：已内置 5005 端口远程调试
-- **核心关注点**：`terminal/` 包是最核心的终端仿真引擎；`plugin/` 是扩展架构；`transfer/` 是文件管理模块
-- **新增协议**：实现 `PtyConnector` + `Plugin` 接口即可
-- **新增存储后端**：在 `plugins/` 下新建子模块，实现传输相关接口
-
+- 注释与提交信息用中文；依赖升级用 `chore(deps): ...` 前缀（参照近期提交）。
+- UI 文案走 i18n，新增文案要同步 `messages*.properties` 的所有语言文件。
+- 开发用 JDK 25（JBR）；Git Bash 里 `./gradlew` 可用，PowerShell/CMD 用 `.\gradlew.bat`。已内置 5005 远程调试端口（`build.gradle.kts`）。
+- MCP 插件单独构建：`.\gradlew.bat :plugins:mcp:build`（产物在 `build/plugins/mcp/`）。

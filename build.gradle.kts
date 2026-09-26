@@ -60,6 +60,7 @@ allprojects {
 dependencies {
 
     testImplementation(kotlin("test"))
+    testImplementation(libs.archunit.junit5)
     testImplementation(libs.hutool)
     testImplementation(libs.sshj)
     testImplementation(libs.jsch)

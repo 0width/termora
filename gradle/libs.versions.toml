@@ -48,6 +48,7 @@ jug = "5.2.0"
 semver4j = "6.0.0"
 jsvg = "2.1.0"
 dom4j = "2.2.0"
+archunit = "1.5.0"
 
 [libraries]
 kotlinx-coroutines-swing = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-swing", version.ref = "kotlinx-coroutines" }
@@ -112,6 +113,7 @@ sqlite = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite" }
 jug = { module = "com.fasterxml.uuid:java-uuid-generator", version.ref = "jug" }
 jsvg = { module = "com.github.weisj:jsvg", version.ref = "jsvg" }
 dom4j = { module = "org.dom4j:dom4j", version.ref = "dom4j" }
+archunit-junit5 = { group = "com.tngtech.archunit", name = "archunit-junit5", version.ref = "archunit" }
 semver4j = { module = "org.semver4j:semver4j", version.ref = "semver4j" }
 
 [plugins]
