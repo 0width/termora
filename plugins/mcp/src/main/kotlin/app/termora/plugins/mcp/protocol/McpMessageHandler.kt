@@ -85,6 +85,8 @@ internal class McpMessageHandler(private val toolRegistry: McpToolRegistry) {
                 put("name", "termora")
                 put("version", Application.getVersion())
             })
+            // 注册时给模型的使用提示，核心指令：执行命令优先 exec_command
+            put("instructions", toolRegistry.SERVER_INSTRUCTIONS)
         })
     }
 }

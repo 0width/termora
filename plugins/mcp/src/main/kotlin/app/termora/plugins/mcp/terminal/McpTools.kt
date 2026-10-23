@@ -20,10 +20,13 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.apache.sshd.client.channel.ClientChannelEvent
+import org.apache.sshd.client.session.ClientSession
+import org.apache.sshd.sftp.client.SftpClientFactory
 import org.slf4j.LoggerFactory
 import java.awt.Component
 import java.awt.event.KeyEvent
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.Duration
 import java.util.EnumSet
 import java.util.EventObject
@@ -389,5 +392,81 @@ internal object McpTools {
             ?: throw IllegalArgumentException("Terminal tab not found: $tabId")
         activate(tab)
         "OK"
+    }
+
+    // ---------- 文件传输 ----------
+
+    /**
+     * 取该 tab 的 SSH 会话用于文件传输。拿不到就明确报错——不做本地复制兜底，
+     * 避免把远端路径当成本地路径把文件写错地方
+     */
+    private fun sshSessionForTransfer(tabId: String): ClientSession {
+        val tab = McpTabRegistry.get(tabId)
+            ?: throw IllegalArgumentException("Terminal tab not found: $tabId")
+        return tab.getData(SSHTerminalTab.SSHSession)
+            ?: throw IllegalArgumentException(
+                "File transfer requires an SSH tab with a live session (it may be local or disconnected)"
+            )
+    }
+
+    /**
+     * 上传本地文件到该 tab 所在主机。直接复用 tab 的 SSH 会话开 SFTP 通道做流式复制，
+     * 不打开传输界面。远端已存在的文件会被覆盖；只传文件，目录不递归
+     */
+    fun uploadFile(tabId: String, localPath: String, remotePath: String): String {
+        val local = File(localPath)
+        if (local.isFile.not()) {
+            throw IllegalArgumentException("Local file not found (or is a directory): $localPath")
+        }
+
+        val session = sshSessionForTransfer(tabId)
+        var bytes = 0L
+        SftpClientFactory.instance().createSftpClient(session).use { sftp ->
+            if (runCatching { sftp.stat(remotePath) }.getOrNull()?.isDirectory == true) {
+                throw IllegalArgumentException("Remote path is a directory: $remotePath")
+            }
+            sftp.write(remotePath).use { out ->
+                local.inputStream().use { ins -> bytes = ins.copyTo(out) }
+            }
+        }
+
+        return buildJsonObject {
+            put("mode", "sftp")
+            put("from", local.absolutePath)
+            put("to", remotePath)
+            put("bytes", bytes)
+        }.toString()
+    }
+
+    /**
+     * 从该 tab 所在主机下载文件到本地。同样走 tab 的 SSH 会话开 SFTP 通道，不打开传输界面。
+     * 本地父目录不存在会自动创建；已存在的本地文件会被覆盖；只传文件，目录不递归
+     */
+    fun downloadFile(tabId: String, remotePath: String, localPath: String): String {
+        val session = sshSessionForTransfer(tabId)
+        val local = File(localPath)
+        if (local.isDirectory) {
+            throw IllegalArgumentException("Local path is a directory: $localPath")
+        }
+        local.canonicalFile.parentFile?.mkdirs()
+
+        var bytes = 0L
+        SftpClientFactory.instance().createSftpClient(session).use { sftp ->
+            val attrs = runCatching { sftp.stat(remotePath) }.getOrNull()
+                ?: throw IllegalArgumentException("Remote file not found: $remotePath")
+            if (attrs.isDirectory) {
+                throw IllegalArgumentException("Remote path is a directory: $remotePath")
+            }
+            sftp.read(remotePath).use { ins ->
+                local.outputStream().use { out -> bytes = ins.copyTo(out) }
+            }
+        }
+
+        return buildJsonObject {
+            put("mode", "sftp")
+            put("from", remotePath)
+            put("to", local.absolutePath)
+            put("bytes", bytes)
+        }.toString()
     }
 }

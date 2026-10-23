@@ -15,6 +15,18 @@ import org.slf4j.LoggerFactory
 internal object McpToolRegistry {
     private val log = LoggerFactory.getLogger(McpToolRegistry::class.java)
 
+    /**
+     * initialize 响应的 instructions：客户端会把它作为服务器使用说明交给模型。
+     * 与工具列表同处维护，新增/更名工具涉及使用方式时须同步更新此文案
+     */
+    val SERVER_INSTRUCTIONS = """
+        Termora exposes its terminal tabs as tools: call list_tabs first to get tab ids, then pass the id to any other tool.
+        To execute a command ALWAYS prefer exec_command over typing it with send_keys: it returns clean output and (in exec mode) the exit code, and it works on background tabs.
+        Reserve send_keys for what exec_command cannot do: answering interactive prompts (sudo password, y/n), sending control characters to a running program, or driving a TUI app.
+        To follow long-running output use read_output; to see the actual screen (vim, htop) use read_terminal; for single-file transfers use upload_file / download_file.
+    """.trimIndent()
+
+
     private class Tool(
         val name: String,
         val description: String,
@@ -130,6 +142,42 @@ internal object McpToolRegistry {
                 val tabId = args.string("tabId") ?: throw IllegalArgumentException("Missing required parameter: tabId")
                 val keys = args.string("keys") ?: throw IllegalArgumentException("Missing required parameter: keys")
                 McpTools.sendKeys(tabId, keys)
+            },
+        ),
+        Tool(
+            "upload_file",
+            "Upload a local file to the host of a terminal tab via SFTP, reusing the tab's existing SSH session — no transfer window opens.\n" +
+                "Requires an SSH tab (use list_tabs / create_tab / open_host first). Only single files, no directories; an existing remote file is overwritten. Returns JSON {mode, from, to, bytes}.",
+            schema {
+                put("tabId", param("string", "Terminal tab id from list_tabs"))
+                put("localPath", param("string", "Absolute path of the local file to upload"))
+                put("remotePath", param("string", "Absolute path on the remote host (existing file is overwritten)"))
+            },
+            { args ->
+                val tabId = args.string("tabId") ?: throw IllegalArgumentException("Missing required parameter: tabId")
+                val localPath = args.string("localPath")
+                    ?: throw IllegalArgumentException("Missing required parameter: localPath")
+                val remotePath = args.string("remotePath")
+                    ?: throw IllegalArgumentException("Missing required parameter: remotePath")
+                McpTools.uploadFile(tabId, localPath, remotePath)
+            },
+        ),
+        Tool(
+            "download_file",
+            "Download a file from the host of a terminal tab to the local machine via SFTP, reusing the tab's existing SSH session — no transfer window opens.\n" +
+                "Requires an SSH tab (use list_tabs / create_tab / open_host first). Only single files, no directories; the local file is overwritten and its parent directory is created if missing. Returns JSON {mode, from, to, bytes}.",
+            schema {
+                put("tabId", param("string", "Terminal tab id from list_tabs"))
+                put("remotePath", param("string", "Absolute path of the file on the remote host"))
+                put("localPath", param("string", "Absolute path on this machine to write to (existing file is overwritten)"))
+            },
+            { args ->
+                val tabId = args.string("tabId") ?: throw IllegalArgumentException("Missing required parameter: tabId")
+                val remotePath = args.string("remotePath")
+                    ?: throw IllegalArgumentException("Missing required parameter: remotePath")
+                val localPath = args.string("localPath")
+                    ?: throw IllegalArgumentException("Missing required parameter: localPath")
+                McpTools.downloadFile(tabId, remotePath, localPath)
             },
         ),
         Tool(
